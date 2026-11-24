@@ -1,0 +1,19 @@
+{
+  "input": {
+    "poll_rate_hz": 50,
+    "default_deadzone": 0.1,
+    "profiles_dir": "profiles"
+  },
+  "logging": {
+    "level": "INFO",
+    "log_dir": "logs",
+    "log_file": "gcs.log",
+    "max_bytes": 5000000,
+    "backup_count": 3
+  },
+  "network": {
+    "rov_ip": "192.168.2.2",
+    "mavlink_port": 14550,
+    "video_port": 5600
+  }
+}

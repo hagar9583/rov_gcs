@@ -1,0 +1,21 @@
+{
+  "profile_name": "Default Generic Controller",
+  "controller_match": "default",
+  "deadzone": 0.1,
+  "axes": {
+    "0": "sway",
+    "1": "surge",
+    "2": "yaw",
+    "3": "heave"
+  },
+  "buttons": {
+    "0": "arm_disarm",
+    "1": "lights_toggle",
+    "2": "camera_tilt_up",
+    "3": "camera_tilt_down"
+  },
+  "hats": {
+    "0": "trim_control"
+  }
+}
+    

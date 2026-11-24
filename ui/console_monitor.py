@@ -1,0 +1,66 @@
+import logging
+
+from core.interfaces import IEventBus
+
+
+class ConsoleMonitor:
+    """Headless operator console that logs EventBus events (Phase 1 placeholder for GUI)."""
+
+    def __init__(self, event_bus: IEventBus):
+        self.bus = event_bus
+        self.logger = logging.getLogger("ROV_GCS.Monitor")
+
+    def register(self) -> None:
+        self.bus.subscribe("CONTROLLER_CONNECTED", self._on_connected)
+        self.bus.subscribe("CONTROLLER_DISCONNECTED", self._on_disconnected)
+        self.bus.subscribe("CONTROLLER_ERROR", self._on_error)
+        self.bus.subscribe("PROFILE_LOADED", self._on_profile_loaded)
+        self.bus.subscribe("PROFILE_RELOADED", self._on_profile_reloaded)
+        self.bus.subscribe("PROFILE_ERROR", self._on_error)
+        self.bus.subscribe("MAPPED_INPUT", self._on_mapped_input)
+        self.bus.subscribe("KEY_DOWN", self._on_key_down)
+        self.bus.subscribe("KEY_UP", self._on_key_up)
+
+    def _on_connected(self, data: dict) -> None:
+        self.logger.info("OPERATOR ALERT | Controller connected: %s", data["name"])
+
+    def _on_disconnected(self, data: dict) -> None:
+        self.logger.warning(
+            "OPERATOR ALERT | Controller disconnected! (%s)",
+            data.get("reason", "Unplugged"),
+        )
+
+    def _on_error(self, data: dict) -> None:
+        self.logger.error("System error: %s", data)
+
+    def _on_profile_loaded(self, data: dict) -> None:
+        self.logger.info(
+            "Loaded profile '%s' for %s (deadzone=%s)",
+            data["profile_name"],
+            data["controller"],
+            data["deadzone"],
+        )
+
+    def _on_profile_reloaded(self, data: dict) -> None:
+        self.logger.info(
+            "LIVE RELOAD | Updated profile '%s' without restart (deadzone=%s)",
+            data["profile_name"],
+            data["deadzone"],
+        )
+
+    def _on_mapped_input(self, data: dict) -> None:
+        active_axes = {k: v for k, v in data["axes"].items() if v != 0.0}
+        active_btns = {k: v for k, v in data["buttons"].items() if v == 1}
+        if active_axes or active_btns:
+            self.logger.info(
+                "[%s] Axes: %s | Btns: %s",
+                data["profile"],
+                active_axes,
+                active_btns,
+            )
+
+    def _on_key_down(self, data: dict) -> None:
+        self.logger.info("[KEY DOWN] %s", data["key"])
+
+    def _on_key_up(self, data: dict) -> None:
+        self.logger.info("[KEY UP] %s", data["key"])

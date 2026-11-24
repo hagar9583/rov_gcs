@@ -1,0 +1,33 @@
+{
+  "profile_name": "PlayStation Controller Profile",
+  "controller_match": "USB Gamepad",
+  "deadzone": 0.08,
+  "axes": {
+    "0": "sway",
+    "1": "surge",
+    "2": "yaw",
+    "3": "heave",
+    "4": "pitch_down_trigger",
+    "5": "pitch_up_trigger"
+  },
+  "buttons": {
+    "0": "arm_disarm",
+    "1": "lights_toggle",
+    "2": "camera_snapshot",
+    "3": "depth_hold_toggle",
+    "4": "share_menu",
+    "5": "ps_home",
+    "6": "options_menu",
+    "7": "left_stick_click",
+    "8": "right_stick_click",
+    "9": "gain_down",
+    "10": "gain_up",
+    "11": "dpad_up",
+    "12": "dpad_down",
+    "13": "dpad_left",
+    "14": "dpad_right"
+  },
+  "hats": {
+    "0": "gimbal_control"
+  }
+}
