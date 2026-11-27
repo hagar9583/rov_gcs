@@ -1,5 +1,6 @@
 import time
 
+from admin.admin_client import AdminClient
 from core.config_loader import load_config
 from core.event_bus import EventBus
 from core.logger import setup_logger
@@ -15,6 +16,7 @@ def main() -> None:
     log_cfg = config["logging"]
     net_cfg = config["network"]
     mav_cfg = config.get("mavlink", {})
+    admin_cfg = config.get("admin", {})
 
     # 2. Initialize console + rotating file logger
     logger = setup_logger(log_cfg)
@@ -34,7 +36,7 @@ def main() -> None:
     )
     input_mgr.start()
 
-    # 5. Initialize MavlinkManager (Phase 2 - R20, R21, R22, R23)
+    # 5. Initialize MavlinkManager (Phase 2 - R20, R21, R22, R23, R24)
     mavlink_mgr = MavlinkManager(
         event_bus=bus,
         rov_ip=net_cfg["rov_ip"],
@@ -51,6 +53,16 @@ def main() -> None:
         motion_key_bindings=mav_cfg.get("motion_key_bindings"),
     )
     mavlink_mgr.start()
+
+    # 6. Initialize AdminClient (R34)
+    admin_client = AdminClient(
+        event_bus=bus,
+        rov_ip=net_cfg["rov_ip"],
+        admin_port=net_cfg.get("admin_port", 14600),
+        timeout_sec=admin_cfg.get("timeout_sec", 3.0),
+        allowed_services=admin_cfg.get("allowed_services", []),
+        key_bindings=admin_cfg.get("key_bindings", {}),
+    )
 
     dispatch_sleep = 1.0 / input_cfg["poll_rate_hz"]
 

@@ -14,7 +14,25 @@
   "network": {
     "rov_ip": "192.168.2.2",
     "mavlink_port": 14550,
-    "video_port": 5600
+    "video_port": 5600,
+    "admin_port": 14600
+  },
+  "admin": {
+    "bind_host": "0.0.0.0",
+    "timeout_sec": 3.0,
+    "dry_run": true,
+    "allowed_services": [
+      "mavproxy",
+      "video-stream",
+      "ardusub"
+    ],
+    "key_bindings": {
+      "i": "status",
+      "m": "restart:mavproxy",
+      "v": "restart:video-stream",
+      "b": "reboot",
+      "p": "power_off"
+    }
   },
   "mavlink": {
     "connection_protocol": "udpout",

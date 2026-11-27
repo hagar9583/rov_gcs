@@ -39,6 +39,32 @@ class ConsoleMonitor:
 
         self.bus.subscribe("FAILSAFE_TRIGGERED", self._on_failsafe_triggered)
 
+        self.bus.subscribe("ADMIN_RESPONSE", self._on_admin_response)
+        self.bus.subscribe("ADMIN_ERROR", self._on_admin_error)
+
+    def _on_admin_response(self, data: dict) -> None:
+        action = data.get("action", "unknown")
+        if action == "status":
+            self.logger.info(
+                "ADMIN STATUS  | platform=%s uptime=%ss services=%s",
+                data.get("platform"),
+                data.get("uptime_sec"),
+                data.get("services"),
+            )
+        else:
+            self.logger.warning(
+                "ADMIN OK      | action=%s -> %s",
+                action,
+                data.get("message", "Success"),
+            )
+
+    def _on_admin_error(self, data: dict) -> None:
+        self.logger.error(
+            "ADMIN ERROR   | action=%s -> %s",
+            data.get("action", "unknown"),
+            data.get("error", "Unknown error"),
+        )
+
 
     def _on_failsafe_triggered(self, data: dict) -> None:
         self.logger.error(
