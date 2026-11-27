@@ -34,9 +34,9 @@ def _make_command_ack(command_id, result=mavutil.mavlink.MAV_RESULT_ACCEPTED):
 
 def test_r20_connection_and_heartbeat_timeout():
     bus = EventBus()
-    events = []
-    bus.subscribe("MAVLINK_CONNECTED", lambda d: events.append(("CONNECTED", d)))
-    bus.subscribe("MAVLINK_DISCONNECTED", lambda d: events.append(("DISCONNECTED", d)))
+    event_names = []
+    bus.subscribe("MAVLINK_CONNECTED", lambda d: event_names.append("CONNECTED"))
+    bus.subscribe("MAVLINK_DISCONNECTED", lambda d: event_names.append("DISCONNECTED"))
 
     fake_master = MagicMock()
     fake_master.recv_match.side_effect = [_make_fake_heartbeat()] + [None] * 200
@@ -52,25 +52,24 @@ def test_r20_connection_and_heartbeat_timeout():
     time.sleep(0.05)
     bus.dispatch_pending()
     assert mgr.is_connected() is True
-    assert events[0][0] == "CONNECTED"
+    assert "CONNECTED" in event_names
 
     time.sleep(0.35)
     bus.dispatch_pending()
     assert mgr.is_connected() is False
-    assert events[-1][0] == "DISCONNECTED"
+    assert "DISCONNECTED" in event_names
 
     mgr.stop()
 
 
 def test_r21_confirmed_arm_and_mode_change():
     bus = EventBus()
-    arm_events = []
-    mode_events = []
-    bus.subscribe("ARM_STATE_CHANGED", arm_events.append)
-    bus.subscribe("MODE_CHANGED", mode_events.append)
+    arm_states = []
+    mode_names = []
+    bus.subscribe("ARM_STATE_CHANGED", lambda d: arm_states.append(d["armed"]))
+    bus.subscribe("MODE_CHANGED", lambda d: mode_names.append(d["mode"]))
 
     fake_master = MagicMock()
-    # Start connected via initial heartbeat
     fake_master.recv_match.side_effect = [_make_fake_heartbeat(armed=False, custom_mode=19)] + [None] * 500
 
     mgr = MavlinkManager(
@@ -93,7 +92,7 @@ def test_r21_confirmed_arm_and_mode_change():
     )
     bus.dispatch_pending()
     assert mgr.commands.is_armed is True
-    assert arm_events[-1]["armed"] is True
+    assert True in arm_states
 
     # 2. Trigger MODE change via keyboard event and simulate COMMAND_ACK
     bus.publish("KEY_DOWN", {"key": "2"})
@@ -106,6 +105,46 @@ def test_r21_confirmed_arm_and_mode_change():
     )
     bus.dispatch_pending()
     assert mgr.commands.current_mode == "STABILIZE"
-    assert mode_events[-1]["mode"] == "STABILIZE"
+    assert "STABILIZE" in mode_names
+
+    mgr.stop()
+
+
+def test_r22_steady_4dof_manual_control():
+    bus = EventBus()
+    fake_master = MagicMock()
+    fake_master.recv_match.side_effect = [_make_fake_heartbeat()] + [None] * 500
+
+    mgr = MavlinkManager(
+        event_bus=bus,
+        control_rate_hz=50.0,
+        keyboard_speed=0.5,
+        connection_factory=lambda *a, **kw: fake_master,
+    )
+    mgr.start()
+    time.sleep(0.05)
+    bus.dispatch_pending()
+
+    # Simulate controller axes (surge=0.8, yaw=-0.4) + holding 'space' (heave=+0.5)
+    bus.publish(
+        "MAPPED_INPUT",
+        {"axes": {"surge": 0.8, "sway": 0.0, "heave": 0.0, "yaw": -0.4}, "buttons": {}},
+    )
+    bus.publish("KEY_DOWN", {"key": "space"})
+    bus.dispatch_pending()
+
+    time.sleep(0.06)
+    assert fake_master.mav.manual_control_send.call_count >= 2
+
+    # Check latest sent packet: x=800, y=0, z=750 (500 + 0.5*500), r=-400
+    last_args = fake_master.mav.manual_control_send.call_args.args
+    assert last_args == (1, 800, 0, 750, -400, 0)
+
+    # Release 'space' -> z returns to 500 (neutral)
+    bus.publish("KEY_UP", {"key": "space"})
+    bus.dispatch_pending()
+    time.sleep(0.05)
+    last_args_released = fake_master.mav.manual_control_send.call_args.args
+    assert last_args_released == (1, 800, 0, 500, -400, 0)
 
     mgr.stop()

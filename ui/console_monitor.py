@@ -30,6 +30,16 @@ class ConsoleMonitor:
         self.bus.subscribe("MODE_CHANGED", self._on_mode_changed)
         self.bus.subscribe("COMMAND_FAILED", self._on_command_failed)
 
+        self.bus.subscribe("MOTION_UPDATED", self._on_motion_updated)
+
+
+    def _on_motion_updated(self, data: dict) -> None:
+        self.logger.info(
+            "4-DOF MOTION  | surge=%.2f sway=%.2f heave=%.2f yaw=%.2f",
+            data["surge"], data["sway"], data["heave"], data["yaw"],
+        )
+
+
     def _on_connected(self, data: dict) -> None:
         self.logger.info("OPERATOR ALERT | Controller connected: %s", data["name"])
 

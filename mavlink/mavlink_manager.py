@@ -7,10 +7,11 @@ from pymavlink import mavutil
 
 from core.interfaces import IEventBus, IVehicleLink
 from mavlink.command_handler import CommandHandler
+from mavlink.motion_controller import MotionController
 
 
 class MavlinkManager(IVehicleLink):
-    """Manages MAVLink connection, heartbeats (R20), and confirmed commands (R21)."""
+    """Manages MAVLink connection, heartbeats (R20), commands (R21), and 4-DOF control (R22)."""
 
     def __init__(
         self,
@@ -18,12 +19,15 @@ class MavlinkManager(IVehicleLink):
         rov_ip: str = "192.168.2.2",
         mavlink_port: int = 14550,
         connection_protocol: str = "udpout",
+        control_rate_hz: float = 25.0,
         gcs_heartbeat_hz: float = 1.0,
         heartbeat_timeout_sec: float = 3.0,
         command_timeout_sec: float = 2.0,
+        keyboard_speed: float = 0.6,
         source_system: int = 255,
         source_component: int = 190,
         key_bindings: dict[str, str] | None = None,
+        motion_key_bindings: dict[str, list[Any]] | None = None,
         connection_factory: Any = None,
     ):
         self.bus = event_bus
@@ -32,6 +36,7 @@ class MavlinkManager(IVehicleLink):
         self.connection_string = self._build_connection_string(
             connection_protocol, rov_ip, mavlink_port
         )
+        self.control_period = 1.0 / max(control_rate_hz, 1.0)
         self.gcs_heartbeat_period = 1.0 / max(gcs_heartbeat_hz, 0.1)
         self.heartbeat_timeout_sec = heartbeat_timeout_sec
         self.source_system = source_system
@@ -52,16 +57,26 @@ class MavlinkManager(IVehicleLink):
         self.commands = CommandHandler(self.bus, command_timeout_sec=command_timeout_sec)
         self._prev_buttons: dict[str, int] = {}
 
+        # R22: Continuous 4-DOF Motion Controller
+        self.motion = MotionController(
+            motion_key_bindings=motion_key_bindings,
+            keyboard_speed=keyboard_speed,
+        )
+
         self._rx_thread = threading.Thread(
             target=self._run_receive_loop, name="MavlinkRxThread", daemon=True
         )
         self._hb_thread = threading.Thread(
             target=self._run_heartbeat_loop, name="MavlinkHeartbeatThread", daemon=True
         )
+        self._ctrl_thread = threading.Thread(
+            target=self._run_control_loop, name="MavlinkControlThread", daemon=True
+        )
 
-        # Subscribe to Phase 1 input events for button/key triggers
+        # Subscribe to Phase 1 input events
         self.bus.subscribe("MAPPED_INPUT", self._on_mapped_input)
         self.bus.subscribe("KEY_DOWN", self._on_key_down)
+        self.bus.subscribe("KEY_UP", self._on_key_up)
 
     @staticmethod
     def _build_connection_string(protocol: str, ip: str, port: int) -> str:
@@ -114,6 +129,10 @@ class MavlinkManager(IVehicleLink):
             self.set_mode(mode_name)
 
     def _on_mapped_input(self, data: dict[str, Any]) -> None:
+        # R22: Update continuous 4-DOF controller axes
+        self.motion.update_joystick_axes(data.get("axes", {}))
+
+        # R21: Rising-edge button triggers
         buttons = data.get("buttons", {})
         for action, state in buttons.items():
             prev = self._prev_buttons.get(action, 0)
@@ -123,9 +142,17 @@ class MavlinkManager(IVehicleLink):
 
     def _on_key_down(self, data: dict[str, Any]) -> None:
         key = data.get("key", "").lower()
+        # R22: Track held movement keys
+        self.motion.handle_key_down(key)
+
+        # R21: Discrete command hotkeys
         action = self.key_bindings.get(key)
         if action:
             self._dispatch_action(action)
+
+    def _on_key_up(self, data: dict[str, Any]) -> None:
+        key = data.get("key", "").lower()
+        self.motion.handle_key_up(key)
 
     # --- Lifecycle & Threads ---
 
@@ -145,14 +172,15 @@ class MavlinkManager(IVehicleLink):
         self._stop_event.clear()
         self._rx_thread.start()
         self._hb_thread.start()
+        self._ctrl_thread.start()
 
     def stop(self) -> None:
         self._stop_event.set()
-        if self._rx_thread.is_alive():
-            self._rx_thread.join(timeout=2.0)
-        if self._hb_thread.is_alive():
-            self._hb_thread.join(timeout=2.0)
+        for thread in (self._ctrl_thread, self._rx_thread, self._hb_thread):
+            if thread.is_alive():
+                thread.join(timeout=2.0)
 
+        self.motion.zero_all()
         with self._conn_lock:
             if self._master is not None:
                 try:
@@ -163,6 +191,35 @@ class MavlinkManager(IVehicleLink):
             self._connected = False
 
         self.logger.info("MAVLink manager stopped.")
+
+    def _run_control_loop(self) -> None:
+        """Continuously transmit 4-DOF MANUAL_CONTROL packets at a steady rate (R22)."""
+        while not self._stop_event.is_set():
+            start_time = time.perf_counter()
+
+            self._send_manual_control()
+
+            elapsed = time.perf_counter() - start_time
+            sleep_time = self.control_period - elapsed
+            if sleep_time > 0:
+                self._stop_event.wait(sleep_time)
+
+    def _send_manual_control(self) -> None:
+        x, y, z, r, buttons = self.motion.get_manual_control_values()
+        with self._conn_lock:
+            if self._master is None or not self._connected:
+                return
+            try:
+                self._master.mav.manual_control_send(
+                    self._target_system,
+                    x,
+                    y,
+                    z,
+                    r,
+                    buttons,
+                )
+            except Exception as err:
+                self.logger.debug("MANUAL_CONTROL send failed: %s", err)
 
     def _run_heartbeat_loop(self) -> None:
         while not self._stop_event.is_set():
@@ -267,7 +324,6 @@ class MavlinkManager(IVehicleLink):
                 },
             )
 
-        # R21: Update & confirm armed state and flight mode
         self.commands.update_from_heartbeat(base_mode, custom_mode)
 
         self.bus.publish(
@@ -277,6 +333,38 @@ class MavlinkManager(IVehicleLink):
                 "component_id": comp_id,
                 "base_mode": base_mode,
                 "custom_mode": custom_mode,
-                "system_status":getattr(msg, "system_status", 0),
+                "system_status": getattr(msg, "system_status", 0),
             },
         )
+    def _publish_motion_if_changed(self) -> None:
+        current = self.motion.get_manual_control_values()
+        if current != getattr(self, "_last_motion_tuple", None):
+            self._last_motion_tuple = current
+            norm = self.motion.get_normalized_motion()
+            self.bus.publish("MOTION_UPDATED", norm)
+
+    def _on_mapped_input(self, data: dict[str, Any]) -> None:
+        self.motion.update_joystick_axes(data.get("axes", {}))
+        self._publish_motion_if_changed()
+
+        buttons = data.get("buttons", {})
+        for action, state in buttons.items():
+            prev = self._prev_buttons.get(action, 0)
+            if state == 1 and prev == 0:
+                self._dispatch_action(action)
+        self._prev_buttons = dict(buttons)
+
+    def _on_key_down(self, data: dict[str, Any]) -> None:
+        key = data.get("key", "").lower()
+        self.motion.handle_key_down(key)
+        self._publish_motion_if_changed()
+
+        action = self.key_bindings.get(key)
+        if action:
+            self._dispatch_action(action)
+
+    def _on_key_up(self, data: dict[str, Any]) -> None:
+        key = data.get("key", "").lower()
+        self.motion.handle_key_up(key)
+        self._publish_motion_if_changed()
+

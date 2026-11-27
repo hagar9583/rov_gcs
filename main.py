@@ -34,18 +34,21 @@ def main() -> None:
     )
     input_mgr.start()
 
-    # 5. Initialize MavlinkManager (Phase 2 - R20 & R21)
+    # 5. Initialize MavlinkManager (Phase 2 - R20, R21, R22)
     mavlink_mgr = MavlinkManager(
         event_bus=bus,
         rov_ip=net_cfg["rov_ip"],
         mavlink_port=net_cfg["mavlink_port"],
         connection_protocol=mav_cfg.get("connection_protocol", "udpout"),
+        control_rate_hz=mav_cfg.get("control_rate_hz", 25.0),
         gcs_heartbeat_hz=mav_cfg.get("gcs_heartbeat_hz", 1.0),
         heartbeat_timeout_sec=mav_cfg.get("heartbeat_timeout_sec", 3.0),
         command_timeout_sec=mav_cfg.get("command_timeout_sec", 2.0),
+        keyboard_speed=mav_cfg.get("keyboard_speed", 0.6),
         source_system=mav_cfg.get("source_system", 255),
         source_component=mav_cfg.get("source_component", 190),
         key_bindings=mav_cfg.get("key_bindings", {}),
+        motion_key_bindings=mav_cfg.get("motion_key_bindings"),
     )
     mavlink_mgr.start()
 
