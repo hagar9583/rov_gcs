@@ -180,3 +180,73 @@ def test_r23_telemetry_published_on_bus():
     assert latest["mode"] == "DEPTH_HOLD"
     assert latest["depth_m"] == 4.25
     assert latest["altitude_m"] == -4.25
+
+def test_r24_failsafe_on_controller_disconnect():
+    bus = EventBus()
+    failsafe_events = []
+    bus.subscribe("FAILSAFE_TRIGGERED", lambda d: failsafe_events.append(d))
+
+    fake_master = MagicMock()
+    fake_master.recv_match.side_effect = [_make_fake_heartbeat()] + [None] * 500
+
+    mgr = MavlinkManager(
+        event_bus=bus,
+        control_rate_hz=20.0,
+        connection_factory=lambda *a, **kw: fake_master,
+    )
+    mgr.start()
+    time.sleep(0.05)
+    bus.dispatch_pending()
+
+    # Drive ROV forward with joystick
+    bus.publish(
+        "MAPPED_INPUT",
+        {"axes": {"surge": 0.9, "sway": 0.4, "heave": -0.5, "yaw": 0.3}, "buttons": {}},
+    )
+    bus.dispatch_pending()
+    assert mgr.motion.get_manual_control_values() == (900, 400, 250, 300, 0)
+
+    # Unplug controller with no keyboard input -> failsafe triggers & sends neutral immediately
+    bus.publish("CONTROLLER_DISCONNECTED", {"name": "USB Gamepad", "reason": "Device unplugged"})
+    bus.dispatch_pending()
+
+    assert mgr.motion.get_manual_control_values() == (0, 0, 500, 0, 0)
+    assert len(failsafe_events) == 1
+    assert failsafe_events[0]["neutral_sent"] is True
+    assert fake_master.mav.manual_control_send.call_args.args == (1, 0, 0, 500, 0, 0)
+
+    mgr.stop()
+
+
+def test_r24_failsafe_on_mavlink_link_drop():
+    bus = EventBus()
+    failsafe_events = []
+    bus.subscribe("FAILSAFE_TRIGGERED", lambda d: failsafe_events.append(d))
+
+    fake_master = MagicMock()
+    fake_master.recv_match.side_effect = [_make_fake_heartbeat()] + [None] * 500
+
+    mgr = MavlinkManager(
+        event_bus=bus,
+        gcs_heartbeat_hz=10.0,
+        heartbeat_timeout_sec=0.2,
+        connection_factory=lambda *a, **kw: fake_master,
+    )
+    mgr.start()
+    time.sleep(0.05)
+    bus.dispatch_pending()
+
+    # Hold 'w' key for surge
+    bus.publish("KEY_DOWN", {"key": "w"})
+    bus.dispatch_pending()
+    assert mgr.motion.get_manual_control_values()[0] > 0
+
+    # Wait for heartbeat timeout -> link loss triggers failsafe & zeroes controls
+    time.sleep(0.3)
+    bus.dispatch_pending()
+
+    assert mgr.is_connected() is False
+    assert mgr.motion.get_manual_control_values() == (0, 0, 500, 0, 0)
+    assert any("MAVLink link lost" in e["reason"] for e in failsafe_events)
+
+    mgr.stop()

@@ -11,9 +11,8 @@ from mavlink.motion_controller import MotionController
 from mavlink.telemetry_handler import TelemetryHandler
 
 
-
 class MavlinkManager(IVehicleLink):
-    """Manages MAVLink connection, heartbeats (R20), commands (R21), and 4-DOF control (R22)."""
+    """Manages MAVLink connection, heartbeats (R20), commands (R21), 4-DOF control (R22), telemetry (R23), and failsafe (R24)."""
 
     def __init__(
         self,
@@ -59,11 +58,16 @@ class MavlinkManager(IVehicleLink):
         self.commands = CommandHandler(self.bus, command_timeout_sec=command_timeout_sec)
         self._prev_buttons: dict[str, int] = {}
 
+        # R23: Vehicle Telemetry handler
+        self.telemetry = TelemetryHandler(self.bus)
+
         # R22: Continuous 4-DOF Motion Controller
         self.motion = MotionController(
             motion_key_bindings=motion_key_bindings,
             keyboard_speed=keyboard_speed,
         )
+        self._last_motion_tuple: tuple[int, int, int, int, int] | None = None
+        self._active_keyboard_keys: set[str] = set()
 
         self._rx_thread = threading.Thread(
             target=self._run_receive_loop, name="MavlinkRxThread", daemon=True
@@ -75,17 +79,11 @@ class MavlinkManager(IVehicleLink):
             target=self._run_control_loop, name="MavlinkControlThread", daemon=True
         )
 
-        # Subscribe to Phase 1 input events
+        # Subscribe to Phase 1 input events & R24 failsafe triggers
         self.bus.subscribe("MAPPED_INPUT", self._on_mapped_input)
         self.bus.subscribe("KEY_DOWN", self._on_key_down)
         self.bus.subscribe("KEY_UP", self._on_key_up)
-
-        # R21: Confirmed Arm/Disarm & Flight Mode handler
-        self.commands = CommandHandler(self.bus, command_timeout_sec=command_timeout_sec)
-        self._prev_buttons: dict[str, int] = {}
-
-        # R23: Vehicle Telemetry handler
-        self.telemetry = TelemetryHandler(self.bus)
+        self.bus.subscribe("CONTROLLER_DISCONNECTED", self._on_controller_disconnected)
 
     @staticmethod
     def _build_connection_string(protocol: str, ip: str, port: int) -> str:
@@ -123,6 +121,35 @@ class MavlinkManager(IVehicleLink):
             sys_id = self._target_system
         self.commands.request_mode_change(master, sys_id, mode_name)
 
+    # --- R24 Failsafe Handler ---
+
+    def trigger_failsafe(self, reason: str, send_neutral_now: bool = True) -> None:
+        """Zero all 4-DOF outputs, transmit immediate neutral command if connected, and alert operator (R24)."""
+        self.motion.zero_all()
+        self._prev_buttons.clear()
+        self._publish_motion_if_changed()
+
+        if send_neutral_now:
+            self._send_manual_control()
+
+        self.bus.publish(
+            "FAILSAFE_TRIGGERED",
+            {
+                "reason": reason,
+                "neutral_sent": send_neutral_now and self.is_connected(),
+                "controls": {"x": 0, "y": 0, "z": 500, "r": 0},
+            },
+        )
+
+    def _on_controller_disconnected(self, data: dict[str, Any]) -> None:
+        """If controller disconnects and no keyboard movement keys are held, engage neutral failsafe (R24)."""
+        if not self._active_keyboard_keys:
+            device = data.get("name", "Controller")
+            self.trigger_failsafe(
+                reason=f"Input lost ({device} unplugged, no active keyboard input)",
+                send_neutral_now=True,
+            )
+
     # --- Input Event Handlers (Phase 1 -> Phase 2 Bridge) ---
 
     def _dispatch_action(self, action: str) -> None:
@@ -137,11 +164,17 @@ class MavlinkManager(IVehicleLink):
             mode_name = action.removeprefix("mode_")
             self.set_mode(mode_name)
 
-    def _on_mapped_input(self, data: dict[str, Any]) -> None:
-        # R22: Update continuous 4-DOF controller axes
-        self.motion.update_joystick_axes(data.get("axes", {}))
+    def _publish_motion_if_changed(self) -> None:
+        current = self.motion.get_manual_control_values()
+        if current != self._last_motion_tuple:
+            self._last_motion_tuple = current
+            norm = self.motion.get_normalized_motion()
+            self.bus.publish("MOTION_UPDATED", norm)
 
-        # R21: Rising-edge button triggers
+    def _on_mapped_input(self, data: dict[str, Any]) -> None:
+        self.motion.update_joystick_axes(data.get("axes", {}))
+        self._publish_motion_if_changed()
+
         buttons = data.get("buttons", {})
         for action, state in buttons.items():
             prev = self._prev_buttons.get(action, 0)
@@ -151,17 +184,20 @@ class MavlinkManager(IVehicleLink):
 
     def _on_key_down(self, data: dict[str, Any]) -> None:
         key = data.get("key", "").lower()
-        # R22: Track held movement keys
+        if key in self.motion.motion_key_bindings:
+            self._active_keyboard_keys.add(key)
         self.motion.handle_key_down(key)
+        self._publish_motion_if_changed()
 
-        # R21: Discrete command hotkeys
         action = self.key_bindings.get(key)
         if action:
             self._dispatch_action(action)
 
     def _on_key_up(self, data: dict[str, Any]) -> None:
         key = data.get("key", "").lower()
+        self._active_keyboard_keys.discard(key)
         self.motion.handle_key_up(key)
+        self._publish_motion_if_changed()
 
     # --- Lifecycle & Threads ---
 
@@ -268,12 +304,18 @@ class MavlinkManager(IVehicleLink):
                 should_publish_disconnect = True
 
         if should_publish_disconnect:
+            reason = f"Heartbeat timeout (> {self.heartbeat_timeout_sec:.1f}s)"
             self.bus.publish(
                 "MAVLINK_DISCONNECTED",
                 {
-                    "reason": f"Heartbeat timeout (> {self.heartbeat_timeout_sec:.1f}s)",
+                    "reason": reason,
                     "connection": self.connection_string,
                 },
+            )
+            # R24: Zero controls & alert operator when MAVLink link drops
+            self.trigger_failsafe(
+                reason=f"MAVLink link lost ({reason})",
+                send_neutral_now=False,
             )
 
     def _run_receive_loop(self) -> None:
@@ -305,7 +347,6 @@ class MavlinkManager(IVehicleLink):
             self.telemetry.update_from_vfr_hud(msg)
         elif msg_type == "GLOBAL_POSITION_INT":
             self.telemetry.update_from_global_position(msg)
-
 
     def _process_vehicle_heartbeat(self, msg: Any) -> None:
         if getattr(msg, "type", None) == mavutil.mavlink.MAV_TYPE_GCS:
@@ -344,7 +385,6 @@ class MavlinkManager(IVehicleLink):
             mode=self.commands.current_mode,
         )
 
-
         self.bus.publish(
             "MAVLINK_HEARTBEAT",
             {
@@ -355,35 +395,3 @@ class MavlinkManager(IVehicleLink):
                 "system_status": getattr(msg, "system_status", 0),
             },
         )
-    def _publish_motion_if_changed(self) -> None:
-        current = self.motion.get_manual_control_values()
-        if current != getattr(self, "_last_motion_tuple", None):
-            self._last_motion_tuple = current
-            norm = self.motion.get_normalized_motion()
-            self.bus.publish("MOTION_UPDATED", norm)
-
-    def _on_mapped_input(self, data: dict[str, Any]) -> None:
-        self.motion.update_joystick_axes(data.get("axes", {}))
-        self._publish_motion_if_changed()
-
-        buttons = data.get("buttons", {})
-        for action, state in buttons.items():
-            prev = self._prev_buttons.get(action, 0)
-            if state == 1 and prev == 0:
-                self._dispatch_action(action)
-        self._prev_buttons = dict(buttons)
-
-    def _on_key_down(self, data: dict[str, Any]) -> None:
-        key = data.get("key", "").lower()
-        self.motion.handle_key_down(key)
-        self._publish_motion_if_changed()
-
-        action = self.key_bindings.get(key)
-        if action:
-            self._dispatch_action(action)
-
-    def _on_key_up(self, data: dict[str, Any]) -> None:
-        key = data.get("key", "").lower()
-        self.motion.handle_key_up(key)
-        self._publish_motion_if_changed()
-

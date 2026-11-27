@@ -37,6 +37,16 @@ class ConsoleMonitor:
         # Inside register():
         self.bus.subscribe("TELEMETRY_UPDATED", self._on_telemetry_updated)
 
+        self.bus.subscribe("FAILSAFE_TRIGGERED", self._on_failsafe_triggered)
+
+
+    def _on_failsafe_triggered(self, data: dict) -> None:
+        self.logger.error(
+            "FAILSAFE ALERT | %s -> Neutral controls set %s (sent=%s)",
+            data["reason"],
+            data["controls"],
+            data["neutral_sent"],
+        )
 
     def _on_telemetry_updated(self, data: dict) -> None:
         now = time.monotonic()
