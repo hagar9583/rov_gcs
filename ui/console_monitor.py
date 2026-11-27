@@ -4,13 +4,14 @@ from core.interfaces import IEventBus
 
 
 class ConsoleMonitor:
-    """Headless operator console that logs EventBus events (Phase 1 placeholder for GUI)."""
+    """Headless operator console that logs EventBus events."""
 
     def __init__(self, event_bus: IEventBus):
         self.bus = event_bus
         self.logger = logging.getLogger("ROV_GCS.Monitor")
 
     def register(self) -> None:
+        # Phase 1 events
         self.bus.subscribe("CONTROLLER_CONNECTED", self._on_connected)
         self.bus.subscribe("CONTROLLER_DISCONNECTED", self._on_disconnected)
         self.bus.subscribe("CONTROLLER_ERROR", self._on_error)
@@ -20,10 +21,14 @@ class ConsoleMonitor:
         self.bus.subscribe("MAPPED_INPUT", self._on_mapped_input)
         self.bus.subscribe("KEY_DOWN", self._on_key_down)
         self.bus.subscribe("KEY_UP", self._on_key_up)
-                # Phase 2 MAVLink events (R20)
+
+        # Phase 2 MAVLink events (R20 & R21)
         self.bus.subscribe("MAVLINK_CONNECTED", self._on_mavlink_connected)
         self.bus.subscribe("MAVLINK_DISCONNECTED", self._on_mavlink_disconnected)
         self.bus.subscribe("MAVLINK_ERROR", self._on_error)
+        self.bus.subscribe("ARM_STATE_CHANGED", self._on_arm_state_changed)
+        self.bus.subscribe("MODE_CHANGED", self._on_mode_changed)
+        self.bus.subscribe("COMMAND_FAILED", self._on_command_failed)
 
     def _on_connected(self, data: dict) -> None:
         self.logger.info("OPERATOR ALERT | Controller connected: %s", data["name"])
@@ -68,7 +73,6 @@ class ConsoleMonitor:
 
     def _on_key_up(self, data: dict) -> None:
         self.logger.info("[KEY UP] %s", data["key"])
-        
 
     def _on_mavlink_connected(self, data: dict) -> None:
         self.logger.info(
@@ -84,3 +88,24 @@ class ConsoleMonitor:
             data.get("reason", "Unknown"),
         )
 
+    def _on_arm_state_changed(self, data: dict) -> None:
+        state_str = "ARMED" if data["armed"] else "DISARMED"
+        self.logger.warning(
+            "VEHICLE STATE | ROV is now %s (confirmed via %s)",
+            state_str,
+            data.get("source", "MAVLink"),
+        )
+
+    def _on_mode_changed(self, data: dict) -> None:
+        self.logger.info(
+            "VEHICLE MODE  | Flight mode confirmed: %s (via %s)",
+            data["mode"],
+            data.get("source", "MAVLink"),
+        )
+
+    def _on_command_failed(self, data: dict) -> None:
+        self.logger.error(
+            "COMMAND FAILED | %s -> %s",
+            data["command"],
+            data["reason"],
+        )

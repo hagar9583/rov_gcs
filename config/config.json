@@ -21,7 +21,15 @@
     "control_rate_hz": 25,
     "gcs_heartbeat_hz": 1.0,
     "heartbeat_timeout_sec": 3.0,
+    "command_timeout_sec": 2.0,
     "source_system": 255,
-    "source_component": 190
+    "source_component": 190,
+    "key_bindings": {
+      "r": "arm",
+      "f": "disarm",
+      "1": "mode_manual",
+      "2": "mode_stabilize",
+      "3": "mode_depth_hold"
+    }
   }
 }

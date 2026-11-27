@@ -6,10 +6,11 @@ from typing import Any
 from pymavlink import mavutil
 
 from core.interfaces import IEventBus, IVehicleLink
+from mavlink.command_handler import CommandHandler
 
 
 class MavlinkManager(IVehicleLink):
-    """Manages MAVLink vehicle connection and heartbeat monitoring (R20)."""
+    """Manages MAVLink connection, heartbeats (R20), and confirmed commands (R21)."""
 
     def __init__(
         self,
@@ -19,8 +20,10 @@ class MavlinkManager(IVehicleLink):
         connection_protocol: str = "udpout",
         gcs_heartbeat_hz: float = 1.0,
         heartbeat_timeout_sec: float = 3.0,
+        command_timeout_sec: float = 2.0,
         source_system: int = 255,
         source_component: int = 190,
+        key_bindings: dict[str, str] | None = None,
         connection_factory: Any = None,
     ):
         self.bus = event_bus
@@ -33,6 +36,7 @@ class MavlinkManager(IVehicleLink):
         self.heartbeat_timeout_sec = heartbeat_timeout_sec
         self.source_system = source_system
         self.source_component = source_component
+        self.key_bindings = {k.lower(): v.lower() for k, v in (key_bindings or {}).items()}
         self._connection_factory = connection_factory or mavutil.mavlink_connection
 
         self._master: Any = None
@@ -44,12 +48,20 @@ class MavlinkManager(IVehicleLink):
         self._target_system: int = 1
         self._target_component: int = 1
 
+        # R21: Confirmed Arm/Disarm & Flight Mode handler
+        self.commands = CommandHandler(self.bus, command_timeout_sec=command_timeout_sec)
+        self._prev_buttons: dict[str, int] = {}
+
         self._rx_thread = threading.Thread(
             target=self._run_receive_loop, name="MavlinkRxThread", daemon=True
         )
         self._hb_thread = threading.Thread(
             target=self._run_heartbeat_loop, name="MavlinkHeartbeatThread", daemon=True
         )
+
+        # Subscribe to Phase 1 input events for button/key triggers
+        self.bus.subscribe("MAPPED_INPUT", self._on_mapped_input)
+        self.bus.subscribe("KEY_DOWN", self._on_key_down)
 
     @staticmethod
     def _build_connection_string(protocol: str, ip: str, port: int) -> str:
@@ -61,8 +73,63 @@ class MavlinkManager(IVehicleLink):
         with self._conn_lock:
             return self._connected
 
+    # --- Public R21 Command API ---
+
+    def arm(self) -> None:
+        with self._conn_lock:
+            master = self._master if self._connected else None
+            sys_id, comp_id = self._target_system, self._target_component
+        self.commands.request_arm_disarm(master, sys_id, comp_id, arm=True)
+
+    def disarm(self) -> None:
+        with self._conn_lock:
+            master = self._master if self._connected else None
+            sys_id, comp_id = self._target_system, self._target_component
+        self.commands.request_arm_disarm(master, sys_id, comp_id, arm=False)
+
+    def toggle_arm(self) -> None:
+        if self.commands.is_armed:
+            self.disarm()
+        else:
+            self.arm()
+
+    def set_mode(self, mode_name: str) -> None:
+        with self._conn_lock:
+            master = self._master if self._connected else None
+            sys_id = self._target_system
+        self.commands.request_mode_change(master, sys_id, mode_name)
+
+    # --- Input Event Handlers (Phase 1 -> Phase 2 Bridge) ---
+
+    def _dispatch_action(self, action: str) -> None:
+        action = action.lower()
+        if action == "arm":
+            self.arm()
+        elif action == "disarm":
+            self.disarm()
+        elif action == "toggle_arm":
+            self.toggle_arm()
+        elif action.startswith("mode_"):
+            mode_name = action.removeprefix("mode_")
+            self.set_mode(mode_name)
+
+    def _on_mapped_input(self, data: dict[str, Any]) -> None:
+        buttons = data.get("buttons", {})
+        for action, state in buttons.items():
+            prev = self._prev_buttons.get(action, 0)
+            if state == 1 and prev == 0:
+                self._dispatch_action(action)
+        self._prev_buttons = dict(buttons)
+
+    def _on_key_down(self, data: dict[str, Any]) -> None:
+        key = data.get("key", "").lower()
+        action = self.key_bindings.get(key)
+        if action:
+            self._dispatch_action(action)
+
+    # --- Lifecycle & Threads ---
+
     def start(self) -> None:
-        """Initialize MAVLink socket and launch Rx + Heartbeat threads."""
         try:
             self._master = self._connection_factory(
                 self.connection_string,
@@ -80,7 +147,6 @@ class MavlinkManager(IVehicleLink):
         self._hb_thread.start()
 
     def stop(self) -> None:
-        """Stop MAVLink background threads and close socket cleanly."""
         self._stop_event.set()
         if self._rx_thread.is_alive():
             self._rx_thread.join(timeout=2.0)
@@ -99,12 +165,12 @@ class MavlinkManager(IVehicleLink):
         self.logger.info("MAVLink manager stopped.")
 
     def _run_heartbeat_loop(self) -> None:
-        """Send 1 Hz GCS heartbeat and monitor vehicle heartbeat timeout (R20)."""
         while not self._stop_event.is_set():
             start_time = time.perf_counter()
 
             self._send_gcs_heartbeat()
             self._check_heartbeat_timeout()
+            self.commands.check_timeouts()
 
             elapsed = time.perf_counter() - start_time
             sleep_time = self.gcs_heartbeat_period - elapsed
@@ -145,7 +211,6 @@ class MavlinkManager(IVehicleLink):
             )
 
     def _run_receive_loop(self) -> None:
-        """Continuously receive MAVLink packets from the vehicle."""
         while not self._stop_event.is_set():
             msg = None
             with self._conn_lock:
@@ -166,12 +231,12 @@ class MavlinkManager(IVehicleLink):
             self._handle_incoming_message(msg, msg_type)
 
     def _handle_incoming_message(self, msg: Any, msg_type: str) -> None:
-        """Dispatch incoming MAVLink messages (extended in R21 & R23)."""
         if msg_type == "HEARTBEAT":
             self._process_vehicle_heartbeat(msg)
+        elif msg_type == "COMMAND_ACK":
+            self.commands.handle_command_ack(msg)
 
     def _process_vehicle_heartbeat(self, msg: Any) -> None:
-        # Ignore heartbeats broadcast by GCS nodes
         if getattr(msg, "type", None) == mavutil.mavlink.MAV_TYPE_GCS:
             return
 
@@ -179,6 +244,8 @@ class MavlinkManager(IVehicleLink):
         newly_connected = False
         sys_id = msg.get_srcSystem()
         comp_id = msg.get_srcComponent()
+        base_mode = getattr(msg, "base_mode", 0)
+        custom_mode = getattr(msg, "custom_mode", 0)
 
         with self._conn_lock:
             self._last_vehicle_heartbeat = now
@@ -200,13 +267,16 @@ class MavlinkManager(IVehicleLink):
                 },
             )
 
+        # R21: Update & confirm armed state and flight mode
+        self.commands.update_from_heartbeat(base_mode, custom_mode)
+
         self.bus.publish(
             "MAVLINK_HEARTBEAT",
             {
                 "system_id": sys_id,
                 "component_id": comp_id,
-                "base_mode": getattr(msg, "base_mode", 0),
-                "custom_mode": getattr(msg, "custom_mode", 0),
-                "system_status": getattr(msg, "system_status", 0),
+                "base_mode": base_mode,
+                "custom_mode": custom_mode,
+                "system_status":getattr(msg, "system_status", 0),
             },
         )
