@@ -33,3 +33,19 @@ class IInputSource(ABC):
     @abstractmethod
     def shutdown(self) -> None:
         pass
+
+
+class IVehicleLink(ABC):
+    """Contract for vehicle communication links (MAVLink, SITL, mock links)."""
+
+    @abstractmethod
+    def start(self) -> None:
+        """Open the vehicle link and start background communication loops."""
+
+    @abstractmethod
+    def stop(self) -> None:
+        """Gracefully stop background threads and close the connection."""
+
+    @abstractmethod
+    def is_connected(self) -> bool:
+        """Return True if an active vehicle heartbeat is currently maintained."""

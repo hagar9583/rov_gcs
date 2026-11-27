@@ -20,6 +20,10 @@ class ConsoleMonitor:
         self.bus.subscribe("MAPPED_INPUT", self._on_mapped_input)
         self.bus.subscribe("KEY_DOWN", self._on_key_down)
         self.bus.subscribe("KEY_UP", self._on_key_up)
+                # Phase 2 MAVLink events (R20)
+        self.bus.subscribe("MAVLINK_CONNECTED", self._on_mavlink_connected)
+        self.bus.subscribe("MAVLINK_DISCONNECTED", self._on_mavlink_disconnected)
+        self.bus.subscribe("MAVLINK_ERROR", self._on_error)
 
     def _on_connected(self, data: dict) -> None:
         self.logger.info("OPERATOR ALERT | Controller connected: %s", data["name"])
@@ -64,3 +68,19 @@ class ConsoleMonitor:
 
     def _on_key_up(self, data: dict) -> None:
         self.logger.info("[KEY UP] %s", data["key"])
+        
+
+    def _on_mavlink_connected(self, data: dict) -> None:
+        self.logger.info(
+            "VEHICLE LINK | MAVLink connected (sys=%s, comp=%s) via %s",
+            data["system_id"],
+            data["component_id"],
+            data["connection"],
+        )
+
+    def _on_mavlink_disconnected(self, data: dict) -> None:
+        self.logger.warning(
+            "VEHICLE LINK | MAVLink disconnected! (%s)",
+            data.get("reason", "Unknown"),
+        )
+

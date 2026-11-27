@@ -15,5 +15,13 @@
     "rov_ip": "192.168.2.2",
     "mavlink_port": 14550,
     "video_port": 5600
+  },
+  "mavlink": {
+    "connection_protocol": "udpout",
+    "control_rate_hz": 25,
+    "gcs_heartbeat_hz": 1.0,
+    "heartbeat_timeout_sec": 3.0,
+    "source_system": 255,
+    "source_component": 190
   }
 }
