@@ -1,4 +1,5 @@
 import logging
+import time
 
 from core.interfaces import IEventBus
 
@@ -9,6 +10,8 @@ class ConsoleMonitor:
     def __init__(self, event_bus: IEventBus):
         self.bus = event_bus
         self.logger = logging.getLogger("ROV_GCS.Monitor")
+        self._last_telemetry_log: float = 0.0
+        self._last_telemetry_state: tuple | None = None
 
     def register(self) -> None:
         # Phase 1 events
@@ -31,6 +34,30 @@ class ConsoleMonitor:
         self.bus.subscribe("COMMAND_FAILED", self._on_command_failed)
 
         self.bus.subscribe("MOTION_UPDATED", self._on_motion_updated)
+        # Inside register():
+        self.bus.subscribe("TELEMETRY_UPDATED", self._on_telemetry_updated)
+
+
+    def _on_telemetry_updated(self, data: dict) -> None:
+        now = time.monotonic()
+        state = (data["depth_m"], data["altitude_m"], data["armed"], data["mode"])
+
+        # Log immediately if armed/mode changes, or at most once per second for depth/altitude
+        state_changed = (
+            self._last_telemetry_state is None
+            or state[2:] != self._last_telemetry_state[2:]
+        )
+        if state_changed or (now - self._last_telemetry_log) >= 1.0:
+            self._last_telemetry_log = now
+            self._last_telemetry_state = state
+            self.logger.info(
+                "TELEMETRY     | depth=%.2fm | alt=%.2fm | armed=%s | mode=%s",
+                data["depth_m"],
+                data["altitude_m"],
+                data["armed"],
+                data["mode"],
+            )
+
 
 
     def _on_motion_updated(self, data: dict) -> None:

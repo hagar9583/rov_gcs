@@ -34,7 +34,7 @@ def main() -> None:
     )
     input_mgr.start()
 
-    # 5. Initialize MavlinkManager (Phase 2 - R20, R21, R22)
+    # 5. Initialize MavlinkManager (Phase 2 - R20, R21, R22, R23)
     mavlink_mgr = MavlinkManager(
         event_bus=bus,
         rov_ip=net_cfg["rov_ip"],

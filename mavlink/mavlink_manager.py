@@ -8,6 +8,8 @@ from pymavlink import mavutil
 from core.interfaces import IEventBus, IVehicleLink
 from mavlink.command_handler import CommandHandler
 from mavlink.motion_controller import MotionController
+from mavlink.telemetry_handler import TelemetryHandler
+
 
 
 class MavlinkManager(IVehicleLink):
@@ -77,6 +79,13 @@ class MavlinkManager(IVehicleLink):
         self.bus.subscribe("MAPPED_INPUT", self._on_mapped_input)
         self.bus.subscribe("KEY_DOWN", self._on_key_down)
         self.bus.subscribe("KEY_UP", self._on_key_up)
+
+        # R21: Confirmed Arm/Disarm & Flight Mode handler
+        self.commands = CommandHandler(self.bus, command_timeout_sec=command_timeout_sec)
+        self._prev_buttons: dict[str, int] = {}
+
+        # R23: Vehicle Telemetry handler
+        self.telemetry = TelemetryHandler(self.bus)
 
     @staticmethod
     def _build_connection_string(protocol: str, ip: str, port: int) -> str:
@@ -292,6 +301,11 @@ class MavlinkManager(IVehicleLink):
             self._process_vehicle_heartbeat(msg)
         elif msg_type == "COMMAND_ACK":
             self.commands.handle_command_ack(msg)
+        elif msg_type == "VFR_HUD":
+            self.telemetry.update_from_vfr_hud(msg)
+        elif msg_type == "GLOBAL_POSITION_INT":
+            self.telemetry.update_from_global_position(msg)
+
 
     def _process_vehicle_heartbeat(self, msg: Any) -> None:
         if getattr(msg, "type", None) == mavutil.mavlink.MAV_TYPE_GCS:
@@ -325,6 +339,11 @@ class MavlinkManager(IVehicleLink):
             )
 
         self.commands.update_from_heartbeat(base_mode, custom_mode)
+        self.telemetry.update_state(
+            armed=self.commands.is_armed,
+            mode=self.commands.current_mode,
+        )
+
 
         self.bus.publish(
             "MAVLINK_HEARTBEAT",

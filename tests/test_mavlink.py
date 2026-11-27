@@ -148,3 +148,35 @@ def test_r22_steady_4dof_manual_control():
     assert last_args_released == (1, 800, 0, 500, -400, 0)
 
     mgr.stop()
+
+
+def test_r23_telemetry_published_on_bus():
+    bus = EventBus()
+    telemetry_events = []
+    bus.subscribe("TELEMETRY_UPDATED", lambda d: telemetry_events.append(d))
+
+    fake_master = MagicMock()
+    vfr_msg = MagicMock()
+    vfr_msg.get_type.return_value = "VFR_HUD"
+    vfr_msg.alt = -4.25  # 4.25m underwater
+
+    fake_master.recv_match.side_effect = [
+        _make_fake_heartbeat(armed=True, custom_mode=2),
+        vfr_msg,
+    ] + [None] * 200
+
+    mgr = MavlinkManager(
+        event_bus=bus,
+        connection_factory=lambda *a, **kw: fake_master,
+    )
+    mgr.start()
+    time.sleep(0.05)
+    bus.dispatch_pending()
+    mgr.stop()
+
+    assert len(telemetry_events) >= 1
+    latest = telemetry_events[-1]
+    assert latest["armed"] is True
+    assert latest["mode"] == "DEPTH_HOLD"
+    assert latest["depth_m"] == 4.25
+    assert latest["altitude_m"] == -4.25
